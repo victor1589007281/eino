@@ -29,6 +29,11 @@ spec:
               key: DATABASE_DSN
         - name: OPENCLAW_DIR
           value: /root/.openclaw
+        - name: DEFAULT_BOT_ID
+          valueFrom:
+            secretKeyRef:
+              name: go-collab-service-secrets
+              key: DEFAULT_BOT_ID
         - name: GIT_BASE_DIR
           value: /home/victor/base/git
         volumeMounts:

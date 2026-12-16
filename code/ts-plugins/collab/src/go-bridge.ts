@@ -168,6 +168,34 @@ export class GoBridge {
     return res.bot_app_id || "";
   }
 
+  // --- Task Assignment & ACK ---
+
+  async notifyTaskAssigned(req: {
+    task_id: string;
+    assignee: string;
+    title: string;
+    channel_id: string;
+    project_id: string;
+  }): Promise<any> {
+    return this.post("/api/v1/tasks/notify-assigned", req);
+  }
+
+  // --- Task Heartbeat & Progress ---
+
+  async taskHeartbeat(taskId: string, req: {
+    agent_id: string;
+    progress: number;
+    status: string;
+    message: string;
+    subtask_count: number;
+  }): Promise<any> {
+    return this.post(`/api/v1/tasks/${taskId}/heartbeat`, req);
+  }
+
+  async getTaskProgress(taskId: string): Promise<any> {
+    return this.get(`/api/v1/tasks/${taskId}/progress`);
+  }
+
   // --- Dashboard ---
 
   async getDashboard(): Promise<any> {

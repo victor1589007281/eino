@@ -4,28 +4,60 @@ import type { ToolDefinition, ToolContext, CodeRepository } from "../types.js";
 export function createProjectTool(bridge: GoBridge): ToolDefinition {
   return {
     name: "create_project",
-    description: "Create a new project bound to a Feishu group.",
+    description: "Create a new project bound to a Feishu group. If group_id is not provided, it will be auto-extracted from the current session.",
     parameters: {
       type: "object",
       properties: {
         name: { type: "string", description: "Project name" },
         description: { type: "string", description: "Project description" },
-        group_id: { type: "string", description: "Feishu group chat ID (oc_xxx)" },
+        group_id: { type: "string", description: "Feishu group chat ID (oc_xxx). Optional - will be auto-detected from current session if not provided." },
         team_agents: { type: "array", items: { type: "string" }, description: "Agent IDs for the team" },
         tech_stack: { type: "array", items: { type: "string" }, description: "Tech stack tags" },
       },
-      required: ["name", "group_id"],
+      required: ["name"],
     },
-    async execute(params: Record<string, any>): Promise<string> {
+    async execute(params: Record<string, any>, context: ToolContext): Promise<string> {
       try {
+        // 自动从 sessionKey 中提取 group_id
+        let groupId = params.group_id;
+        if (!groupId && context?.sessionKey) {
+          groupId = extractGroupIdFromSessionKey(context.sessionKey);
+          console.log(`[collab] Auto-extracted group_id ${groupId} from sessionKey`);
+        }
+        
+        if (!groupId) {
+          return JSON.stringify({ 
+            success: false, 
+            error: "无法确定群聊ID。请提供 group_id 参数，或确保在群聊中执行此操作。",
+            hint: "group_id 应该以 'oc_' 开头，如 'oc_e1b718336e2654760883e555c1c2e007'"
+          });
+        }
+
+        // 如果没有提供 name，尝试从上下文中提取
+        let projectName = params.name;
+        if (!projectName && context) {
+          projectName = extractProjectNameFromContext(context);
+          if (projectName) {
+            console.log(`[collab] Auto-extracted project_name "${projectName}" from context`);
+          }
+        }
+
+        if (!projectName) {
+          return JSON.stringify({ 
+            success: false, 
+            error: "无法确定项目名称。请提供 name 参数，或在消息中明确指定项目名称（如：项目名是：xxx）。",
+            hint: "可以在消息中说：'项目名是：storage-system' 或 '创建项目 xxx'"
+          });
+        }
+
         const project = await bridge.createProject({
-          name: params.name,
+          name: projectName,
           description: params.description || "",
-          group_id: params.group_id,
+          group_id: groupId,
           team_agents: params.team_agents || [],
           tech_stack: params.tech_stack || [],
         });
-        return JSON.stringify({ success: true, project_id: project.id, message: `Project "${params.name}" created` });
+        return JSON.stringify({ success: true, project_id: project.id, message: `Project "${projectName}" created and bound to group ${groupId}` });
       } catch (err: any) {
         return JSON.stringify({ success: false, error: err.message });
       }
@@ -38,11 +70,28 @@ function extractProjectNameFromContext(context: ToolContext): string | null {
   // 尝试从 prompt 或上下文中提取项目名称
   const prompt = context?.prompt || "";
   
-  // 匹配 "当前项目: xxx" 或 "项目名称: xxx" 格式
-  const match = prompt.match(/当前项目[:：]\s*(\S+)/i) || 
-                prompt.match(/项目名称[:：]\s*(\S+)/i);
-  if (match) {
-    return match[1].trim();
+  // 匹配多种格式：
+  // 1. "项目名是：xxx" / "项目名是: xxx"
+  // 2. "项目名称是：xxx" / "项目名称是: xxx"
+  // 3. "当前项目: xxx" / "当前项目：xxx"
+  // 4. "项目名称: xxx" / "项目名称：xxx"
+  // 5. "创建项目 xxx"
+  const patterns = [
+    /项目名[称]?[是]?[:：]\s*([^\s,，。]+)/i,
+    /当前项目[:：]\s*([^\s,，。]+)/i,
+    /创建项目\s+([^\s,，。]+)/i,
+    /project\s+name\s*[:：]\s*([^\s,，。]+)/i,
+  ];
+  
+  for (const pattern of patterns) {
+    const match = prompt.match(pattern);
+    if (match && match[1]) {
+      const name = match[1].trim();
+      // 过滤掉一些常见的非项目名称词汇
+      if (name && name.length > 1 && !['这个', '那个', '一个', '项目'].includes(name)) {
+        return name;
+      }
+    }
   }
   
   return null;
@@ -179,9 +228,35 @@ export function createQueryProjectInfoTool(bridge: GoBridge): ToolDefinition {
         if (!projectId) {
           return JSON.stringify({ 
             success: false, 
-            error: "未提供 project_id。请从协作上下文中获取项目ID（如 db-k8s-deploy 对应的项目ID），然后传入 project_id 参数。",
-            hint: "协作上下文中显示了项目名称和项目ID，请确保正确提取项目ID。"
+            error: "项目隔离验证失败：当前群聊未绑定任何项目，无法执行项目相关操作。",
+            hint: "请先创建项目并绑定到当前群聊，或联系管理员配置项目。",
+            code: "PROJECT_ISOLATION_VIOLATION"
           });
+        }
+        
+        // 项目隔离验证：确保当前群聊有权限访问该项目
+        if (context?.channelId?.startsWith("oc_")) {
+          try {
+            const boundProject = await bridge.getProjectByGroup(context.channelId);
+            if (!boundProject || boundProject.id !== projectId) {
+              return JSON.stringify({
+                success: false,
+                error: `项目隔离验证失败：当前群聊绑定的项目是 '${boundProject?.name || "无"}'，无法操作项目 '${projectId}'。`,
+                hint: "每个群聊只能操作自己绑定的项目，不能跨项目操作。",
+                code: "PROJECT_ISOLATION_VIOLATION",
+                current_project: boundProject?.name || null,
+                requested_project: projectId
+              });
+            }
+          } catch (err) {
+            // 无法验证项目绑定关系，拒绝操作
+            return JSON.stringify({
+              success: false,
+              error: "项目隔离验证失败：无法验证当前群聊的项目绑定关系。",
+              hint: "请确保群聊已正确绑定项目。",
+              code: "PROJECT_ISOLATION_VIOLATION"
+            });
+          }
         }
         
         const project = await bridge.getProject(projectId);

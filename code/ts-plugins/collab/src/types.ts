@@ -25,6 +25,7 @@ export interface ToolContext {
   sessionKey: string;
   projectId?: string;
   channelId?: string;  // 飞书群聊 ID (oc_开头)
+  prompt?: string;     // 当前 prompt 内容
 }
 
 export interface CommandDefinition {
@@ -77,6 +78,10 @@ export interface BeforeAgentStartEvent {
 export interface BeforeAgentStartResult {
   prependContext?: string;
   systemPrompt?: string;
+  context?: {
+    projectId?: string;
+    channelId?: string;
+  };
 }
 
 export interface MessageSendingEvent {
@@ -205,6 +210,14 @@ export interface ProjectMemory {
   pinned: boolean;
 }
 
+export interface TaskCommunication {
+  channel_type: string;  // feishu / telegram / discord / etc.
+  channel_id: string;    // 群聊ID (如: oc_xxx)
+  bot_app_id: string;    // 机器人ID
+  thread_id?: string;    // 话题ID (可选)
+  message_id?: string;   // 原始消息ID
+}
+
 export interface Task {
   id: string;
   project_id: string;
@@ -221,6 +234,7 @@ export interface Task {
   depends_on: string[];
   artifacts: string[];
   topology: string;
+  communication?: TaskCommunication;  // 通信渠道信息
 }
 
 export interface TaskStats {

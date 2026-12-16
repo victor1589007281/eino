@@ -32,9 +32,9 @@ func main() {
 
 	// Services
 	registrySvc := registry.NewService(db)
-	taskSvc := task.NewService(db)
-	projectSvc := project.NewService(db, taskSvc)
 	feishuSvc := feishu.NewService(db, registrySvc, cfg.DefaultBotID)
+	taskSvc := task.NewService(db, feishuSvc)
+	projectSvc := project.NewService(db, taskSvc)
 	dashboardSvc := dashboard.NewService(db, taskSvc)
 	schedulerSvc := scheduler.NewService(db, taskSvc, registrySvc, feishuSvc)
 

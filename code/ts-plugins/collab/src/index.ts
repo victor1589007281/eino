@@ -5,7 +5,7 @@ import { createBeforeToolCallHook } from "./hooks/before-tool-call.js";
 import { createAfterToolCallHook } from "./hooks/after-tool-call.js";
 import { createAgentEndHook } from "./hooks/agent-end.js";
 import { createBeforeCompactionHook } from "./hooks/before-compaction.js";
-import { createTaskTool, createUpdateTaskTool, createQueryTasksTool, createSaveArtifactTool } from "./tools/task-tools.js";
+import { createTaskTool, createUpdateTaskTool, createQueryTasksTool, createSaveArtifactTool, createTaskHeartbeatTool, createGetTaskProgressTool } from "./tools/task-tools.js";
 import { createProjectTool, createSaveDecisionTool, createQueryProjectMemoryTool, createQueryProjectInfoTool } from "./tools/project-tools.js";
 import { createStatusCommand, createPauseCommand, createTasksCommand } from "./commands/status-command.js";
 import type { PluginApi } from "./types.js";
@@ -46,6 +46,8 @@ const plugin: PluginDefinition = {
     api.registerTool(() => createUpdateTaskTool(bridge), { names: ["update_task"] });
     api.registerTool(() => createQueryTasksTool(bridge), { names: ["query_tasks"] });
     api.registerTool(() => createSaveArtifactTool(bridge), { names: ["save_artifact"] });
+    api.registerTool(() => createTaskHeartbeatTool(bridge), { names: ["task_heartbeat"] });
+    api.registerTool(() => createGetTaskProgressTool(bridge), { names: ["get_task_progress"] });
     api.registerTool(() => createProjectTool(bridge), { names: ["create_project"] });
     api.registerTool(() => createSaveDecisionTool(bridge), { names: ["save_decision"] });
     api.registerTool(() => createQueryProjectMemoryTool(bridge), { names: ["query_project_memory"] });

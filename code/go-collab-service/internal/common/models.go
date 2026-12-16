@@ -274,6 +274,17 @@ func (ProjectMemory) TableName() string { return "project_memories" }
 
 // --- Task ---
 
+// TaskCommunication 记录任务创建时的通信渠道信息
+// TaskCommunication 记录任务创建时的通信渠道信息
+type TaskCommunication struct {
+	ChannelType string `json:"channel_type"` // feishu / telegram / discord / etc.
+	ChannelID   string `json:"channel_id"`   // 群聊 ID (如：oc_xxx)
+	GroupID     string `json:"group_id"`     // 项目群 ID（从项目表关联查询）
+	BotAppID    string `json:"bot_app_id"`   // 机器人 ID
+	ThreadID    string `json:"thread_id"`    // 话题 ID (可选)
+	MessageID   string `json:"message_id"`   // 原始消息 ID
+}
+
 type Task struct {
 	ID          string      `json:"id" gorm:"primaryKey"`
 	ProjectID   string      `json:"project_id" gorm:"index"`
@@ -286,6 +297,7 @@ type Task struct {
 	AssignedBy  string      `json:"assigned_by"`
 	Status      string      `json:"status" gorm:"index;default:'created'"` // created/assigned/in_progress/blocked/review/rejected/completed/error/paused
 	Priority    string      `json:"priority" gorm:"default:'P2'"`
+	Progress    float64     `json:"progress" gorm:"default:0"` // 0-100 进度百分比
 	Deliverable string      `json:"deliverable" gorm:"type:text"`
 	Acceptance  string      `json:"acceptance" gorm:"type:text"`
 	Result      *string     `json:"result" gorm:"type:text"`
@@ -298,6 +310,8 @@ type Task struct {
 	CompletedAt *time.Time  `json:"completed_at"`
 	CreatedAt   time.Time   `json:"created_at"`
 	UpdatedAt   time.Time   `json:"updated_at"`
+	// 通信渠道信息 (JSON 存储)
+	Communication TaskCommunication `json:"communication" gorm:"type:jsonb"`
 }
 
 func (Task) TableName() string { return "tasks" }

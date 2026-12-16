@@ -26,29 +26,59 @@ export function createBeforeAgentStartHook(bridge: GoBridge, maxTokens?: number)
     
     // 从 sessionKey 中提取群 ID（如 agent:architect:feishu:group:oc_xxx）
     console.log("[collab][before_agent_start] sessionKey:", sessionKey);
-    const groupId = extractGroupIdFromSessionKey(sessionKey);
-    console.log("[collab][before_agent_start] extracted groupId:", groupId);
-    if (!groupId) {
+    let groupId = extractGroupIdFromSessionKey(sessionKey);
+    console.log("[collab][before_agent_start] extracted groupId from sessionKey:", groupId);
+    
+    // 判断是否为 Cron 任务（通过 sessionKey 判断）
+    const isCronTrigger = sessionKey?.includes(':cron:');
+    console.log("[collab][before_agent_start] isCronTrigger:", isCronTrigger);
+    
+    // 对于 Cron 任务，允许 groupId 为空，后续从任务中获取
+    if (!groupId && !isCronTrigger) {
       // 不是飞书群聊，不加载项目上下文
-      console.log("[collab][before_agent_start] No group ID in sessionKey, skipping");
+      console.log("[collab][before_agent_start] No group ID in sessionKey and not a cron task, skipping");
       return {};
     }
     
-    console.log("[collab][before_agent_start] groupId:", groupId);
-    
-    // 通过群聊 ID 查询绑定的项目
-    const projectId = await getProjectIdByGroup(bridge, groupId);
-    if (!projectId) {
-      // 群聊没有绑定项目
-      console.log("[collab][before_agent_start] No project bound to group:", groupId);
-      return {};
+    // 如果有 groupId，尝试查询项目
+    let projectId: string | null = null;
+    if (groupId) {
+      const projectResult = await getProjectIdByGroup(bridge, groupId);
+      if (!projectResult) {
+        // 群聊没有绑定项目
+        console.log("[collab][before_agent_start] No project bound to group:", groupId);
+        return {};
+      }
+      projectId = projectResult;
+      console.log("[collab][before_agent_start] projectId from group:", projectId);
+    } else {
+      // Cron 任务且无 groupId，后续从任务中获取
+      console.log("[collab][before_agent_start] Cron task without groupId, will extract from tasks later");
     }
-    
-    console.log("[collab][before_agent_start] projectId:", projectId);
 
-    const ctx = await bridge.getContext(projectId, agentId);
+    // 构建返回的 context
+    const returnContext: any = {
+      projectId: projectId || undefined,
+      channelId: groupId || undefined,
+    };
+    
+    // 如果是 Cron 任务且没有 groupId，提示 Agent 从任务中获取
+    if (isCronTrigger && !groupId) {
+      returnContext.note = `Cron 任务获取群组 ID 的方法：
+1. 调用 query_tasks(assignee: "${agentId}", status: "in_progress") 查询任务
+2. 对于每个任务，按优先级获取群组 ID：
+   a. 首选：task.communication.channel_id（如果有，直接使用）
+   b. 备选：通过 task.project_id 调用 query_project_info 获取项目的 group_id
+3. 使用获取到的群组 ID 发送飞书消息`;
+    }
+
+    // 只有 projectId 存在时才获取完整上下文
+    const ctx = projectId ? await bridge.getContext(projectId, agentId) : null;
     if (!ctx) {
-      return {};
+      return {
+        prependContext: isCronTrigger && !groupId ? "\n**注意**: 这是 Cron 任务，请先查询任务并从任务的 communication 字段获取群组 ID\n" : undefined,
+        context: returnContext,
+      };
     }
 
     await bridge.updateAgentStatus(agentId, "busy");
@@ -58,10 +88,7 @@ export function createBeforeAgentStartHook(bridge: GoBridge, maxTokens?: number)
       : buildContextBlock(ctx, agentId);
     return {
       prependContext: contextBlock,
-      context: {
-        projectId: projectId,
-        channelId: groupId,
-      },
+      context: returnContext,
     };
   };
 }

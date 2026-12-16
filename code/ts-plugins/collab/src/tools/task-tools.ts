@@ -46,6 +46,15 @@ export function createTaskTool(bridge: GoBridge): ToolDefinition {
           }
         }
 
+        // 提取通信渠道信息
+        const communication = {
+          channel_type: "feishu",
+          channel_id: channelId || "",
+          bot_app_id: context.agentId || "",
+          thread_id: "",
+          message_id: "",
+        };
+
         const task = await bridge.createTask({
           project_id: projectId || "",
           title: params.title,
@@ -59,8 +68,23 @@ export function createTaskTool(bridge: GoBridge): ToolDefinition {
           deliverable: params.deliverable || "",
           acceptance: params.acceptance || "",
           status: "assigned",
+          communication,
         });
-        return JSON.stringify({ success: true, task_id: task.id, message: `Task ${task.id} created and assigned to ${params.assignee}` });
+
+        // 触发 ACK 机制：通知被分派的 agent
+        try {
+          await bridge.notifyTaskAssigned({
+            task_id: task.id,
+            assignee: params.assignee,
+            title: params.title,
+            channel_id: channelId || "",
+            project_id: projectId || "",
+          });
+        } catch (ackErr) {
+          console.log(`[collab] Failed to send ACK notification: ${ackErr}`);
+        }
+
+        return JSON.stringify({ success: true, task_id: task.id, message: `Task ${task.id} created and assigned to ${params.assignee}`, ack_sent: true });
       } catch (err: any) {
         return JSON.stringify({ success: false, error: err.message });
       }
@@ -157,6 +181,60 @@ export function createSaveArtifactTool(bridge: GoBridge): ToolDefinition {
           created_by: context.agentId,
         });
         return JSON.stringify({ success: true, message: `Artifact "${params.name}" saved` });
+      } catch (err: any) {
+        return JSON.stringify({ success: false, error: err.message });
+      }
+    },
+  };
+}
+
+export function createTaskHeartbeatTool(bridge: GoBridge): ToolDefinition {
+  return {
+    name: "task_heartbeat",
+    description: "Report task progress heartbeat. Agents should call this periodically (every 1-2 minutes) while working on a task to report progress and prevent the task from being marked as stuck.",
+    parameters: {
+      type: "object",
+      properties: {
+        task_id: { type: "string", description: "Task ID being worked on" },
+        progress: { type: "number", description: "Progress percentage (0-100)" },
+        status: { type: "string", enum: ["in_progress", "blocked", "review"], description: "Current task status" },
+        message: { type: "string", description: "Progress description or current step" },
+        subtask_count: { type: "number", description: "Number of subtasks created" },
+      },
+      required: ["task_id"],
+    },
+    async execute(params: Record<string, any>, context: ToolContext): Promise<string> {
+      try {
+        const result = await bridge.taskHeartbeat(params.task_id, {
+          agent_id: context.agentId,
+          progress: params.progress || 0,
+          status: params.status || "in_progress",
+          message: params.message || "",
+          subtask_count: params.subtask_count || 0,
+        });
+        return JSON.stringify({ success: true, message: "Heartbeat recorded", data: result });
+      } catch (err: any) {
+        return JSON.stringify({ success: false, error: err.message });
+      }
+    },
+  };
+}
+
+export function createGetTaskProgressTool(bridge: GoBridge): ToolDefinition {
+  return {
+    name: "get_task_progress",
+    description: "Get detailed progress information for a task including completion percentage, subtask status, and last heartbeat time.",
+    parameters: {
+      type: "object",
+      properties: {
+        task_id: { type: "string", description: "Task ID to query" },
+      },
+      required: ["task_id"],
+    },
+    async execute(params: Record<string, any>): Promise<string> {
+      try {
+        const progress = await bridge.getTaskProgress(params.task_id);
+        return JSON.stringify({ success: true, progress });
       } catch (err: any) {
         return JSON.stringify({ success: false, error: err.message });
       }

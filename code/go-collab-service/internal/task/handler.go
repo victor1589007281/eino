@@ -1,6 +1,7 @@
 package task
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -27,6 +28,11 @@ func (h *Handler) RegisterRoutes(r *gin.RouterGroup) {
 	g.GET("/:id/activities", h.GetActivities)
 	g.POST("/:id/artifacts", h.SaveArtifact)
 	g.GET("/:id/artifacts", h.GetArtifacts)
+	g.POST("/:id/heartbeat", h.Heartbeat)
+	g.GET("/:id/progress", h.GetProgress)
+	g.POST("/notify-assigned", h.NotifyAssigned)
+	g.POST("/my-tasks", h.GetMyTasks)
+	g.POST("/:id/sync-feishu", h.SyncFeishu)
 }
 
 func (h *Handler) CreateTask(c *gin.Context) {
@@ -162,4 +168,138 @@ func (h *Handler) GetArtifacts(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"artifacts": artifacts})
+}
+
+// Heartbeat 接收 agent 的心跳汇报，更新任务进度
+func (h *Handler) Heartbeat(c *gin.Context) {
+	taskID := c.Param("id")
+	var body struct {
+		AgentID     string  `json:"agent_id" binding:"required"`
+		Progress    float64 `json:"progress"`    // 0-100 的进度百分比
+		Status      string  `json:"status"`      // 当前状态
+		Message     string  `json:"message"`     // 进度描述
+		SubtaskCount int    `json:"subtask_count"` // 子任务数量
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		common.ErrorResponse(c, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	if err := h.svc.UpdateHeartbeat(taskID, body.AgentID, body.Progress, body.Status, body.Message, body.SubtaskCount); err != nil {
+		common.ErrorResponse(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "heartbeat received"})
+}
+
+// GetProgress 获取任务的进度信息
+func (h *Handler) GetProgress(c *gin.Context) {
+	taskID := c.Param("id")
+	progress, err := h.svc.GetProgress(taskID)
+	if err != nil {
+		common.ErrorResponse(c, http.StatusNotFound, err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, progress)
+}
+
+// NotifyAssigned 任务分派通知（ACK机制）
+func (h *Handler) NotifyAssigned(c *gin.Context) {
+	var body struct {
+		TaskID    string `json:"task_id" binding:"required"`
+		Assignee  string `json:"assignee" binding:"required"`
+		Title     string `json:"title" binding:"required"`
+		ChannelID string `json:"channel_id"`
+		ProjectID string `json:"project_id"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		common.ErrorResponse(c, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	// 触发 ACK 通知
+	if err := h.svc.SendAssignmentACK(body.TaskID, body.Assignee, body.Title, body.ChannelID, body.ProjectID); err != nil {
+		common.ErrorResponse(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"status": "ack_sent",
+		"message": fmt.Sprintf("ACK notification sent to %s for task %s", body.Assignee, body.TaskID),
+	})
+}
+
+// GetMyTasks 查询指定 agent 的任务列表（用于 Cron 定期查询）
+// 对于 RD_MANAGER，返回团队所有任务；对于其他 Agent，只返回自己的任务
+// 自动关联查询项目表，返回 group_id 信息
+func (h *Handler) GetMyTasks(c *gin.Context) {
+	var body struct {
+		AgentID   string `json:"agent_id" binding:"required"`
+		Status    string `json:"status"`     // 可选：筛选状态
+		ProjectID string `json:"project_id"` // 可选：筛选项目
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		common.ErrorResponse(c, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	var tasks interface{}
+	var err error
+
+	// RD_MANAGER 是项目管理者，需要查看团队所有任务
+	if body.AgentID == "rd-manager" {
+		tasks, err = h.svc.GetTeamTasksForManager(body.ProjectID, body.Status)
+	} else {
+		tasks, err = h.svc.GetTasksByAssignee(body.AgentID, body.Status, body.ProjectID)
+	}
+
+	if err != nil {
+		common.ErrorResponse(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	// 关联查询项目表，为每个任务添加 group_id 信息
+	taskList, ok := tasks.([]common.Task)
+	if ok {
+		for i := range taskList {
+			if taskList[i].ProjectID != "" {
+				project, err := h.svc.GetProjectByID(taskList[i].ProjectID)
+				if err == nil && project.GroupID != "" {
+					// 在 communication 中添加 group_id
+					taskList[i].Communication.GroupID = project.GroupID
+				}
+			}
+		}
+		tasks = taskList
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"tasks": tasks,
+		"count": len(tasks.([]common.Task)),
+		"agent_id": body.AgentID,
+		"is_manager": body.AgentID == "rd-manager",
+	})
+}
+
+// SyncFeishu 同步任务进度到飞书原通信渠道
+func (h *Handler) SyncFeishu(c *gin.Context) {
+	taskID := c.Param("id")
+	var body struct {
+		AgentID     string `json:"agent_id" binding:"required"`
+		ProgressMsg string `json:"progress_msg"` // 进度描述
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		common.ErrorResponse(c, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	if err := h.svc.SyncFeishuProgress(taskID, body.AgentID, body.ProgressMsg); err != nil {
+		common.ErrorResponse(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"status":  "synced",
+		"message": fmt.Sprintf("Progress synced to Feishu for task %s", taskID),
+	})
 }
